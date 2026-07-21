@@ -12,6 +12,8 @@ Import personal decks from `.xlsx`, `.csv`, `.tsv`, `.txt`, or Anki `.apkg` file
 
 Open `AnyDeGo.xcodeproj`, select the shared `AnyDeGo` scheme, choose an iPhone or iPad simulator, and press Run.
 
+For first-time setup on a compatible Mac, run `Scripts/install-xcode.command`. Apple ID, two-factor, and administrator credentials are entered only into the local Terminal prompts.
+
 From Terminal:
 
 ```sh
@@ -21,11 +23,13 @@ xcodebuild test -project AnyDeGo.xcodeproj -scheme AnyDeGo \
   CODE_SIGNING_ALLOWED=NO
 ```
 
+Deterministic parser fixtures are committed under `AnyDeGoTests/Fixtures`. Regenerate them after changing their source definitions with `Scripts/generate-fixtures.sh`; generation requires `sqlite3`, `zip`, `zstd`, and `iconv`.
+
 ## Architecture
 
 - SwiftUI application and import/setup/results flows
 - SwiftData deck library and on-device persistence
-- SpriteKit battle stages and original procedural scenery
+- SpriteKit battle stages with four original painted backdrops, procedural parallax, particles, and enemy silhouettes
 - CoreXLSX, ZIPFoundation, zstd, and system SQLite for offline imports
 - AVAudioEngine-based procedural music and effects
 - English and Japanese localization
@@ -39,4 +43,3 @@ Anki scheduling data and embedded media are intentionally ignored. Legacy `.xls`
 ## License
 
 MIT
-

@@ -1,0 +1,43 @@
+name: iOS
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Install build formatter
+        run: brew install xcbeautify
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
+      - name: Build, analyze, and test
+        run: |
+          set -o pipefail
+          xcodebuild build-for-testing \
+            -project AnyDeGo.xcodeproj \
+            -scheme AnyDeGo \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES | xcbeautify
+          xcodebuild analyze \
+            -project AnyDeGo.xcodeproj \
+            -scheme AnyDeGo \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES | xcbeautify
+          xcodebuild test-without-building \
+            -project AnyDeGo.xcodeproj \
+            -scheme AnyDeGo \
+            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
