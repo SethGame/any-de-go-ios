@@ -27,7 +27,7 @@ jobs:
           xcodebuild build-for-testing \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
           xcodebuild analyze \
             -project AnyDeGo.xcodeproj \
@@ -37,5 +37,5 @@ jobs:
           xcodebuild test-without-building \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
-            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
