@@ -16,14 +16,16 @@ final class AnyDeGoUITests: XCTestCase {
 
     func testSettingsExposeAudioRulesAndReducedMotion() {
         let app = launch()
-        app.buttons["Settings"].tap()
-        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 3))
-        XCTAssertTrue(app.switches["Sound effects"].exists)
-        XCTAssertTrue(app.switches["Music"].exists)
-        XCTAssertTrue(app.switches["Wrong answers cost a life"].exists)
-        XCTAssertTrue(app.staticTexts["Animation"].exists)
+        let settingsButton = app.buttons["Settings"]
+        XCTAssertTrue(settingsButton.waitForExistence(timeout: 15), "Settings button did not appear")
+        settingsButton.tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 15), "Settings did not open")
+        XCTAssertTrue(reveal(app.switches["Wrong answers cost a life"], in: app), "Game rule toggle was not available")
+        XCTAssertTrue(reveal(app.switches["Sound effects"], in: app), "Sound effects toggle was not available")
+        XCTAssertTrue(reveal(app.switches["Music"], in: app), "Music toggle was not available")
+        XCTAssertTrue(reveal(app.staticTexts["Animation"], in: app), "Animation setting was not available")
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.navigationBars["Any De Go"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.navigationBars["Any De Go"].waitForExistence(timeout: 15), "Settings did not close")
     }
 
     func testStarterDeckGameInPortraitAndLandscape() {
@@ -36,7 +38,7 @@ final class AnyDeGoUITests: XCTestCase {
         let startButton = app.buttons["Start Game"]
         XCTAssertTrue(startButton.waitForExistence(timeout: 15), "Start button did not appear")
         startButton.tap()
-        let answerField = app.textFields["Your answer"]
+        let answerField = app.textFields["answer-field"]
         XCTAssertTrue(answerField.waitForExistence(timeout: 15), "Answer field did not appear")
         XCTAssertTrue(app.buttons["Submit"].waitForExistence(timeout: 15), "Submit button did not appear")
         XCTAssertTrue(app.buttons["Skip"].waitForExistence(timeout: 15), "Skip button did not appear")
@@ -46,15 +48,21 @@ final class AnyDeGoUITests: XCTestCase {
         XCTAssertTrue(answerField.waitForExistence(timeout: 15), "Answer field disappeared after rotation")
         answerField.tap()
         answerField.typeText("にほんご入力")
+        let enteredText = NSPredicate(format: "value == %@", "にほんご入力")
+        expectation(for: enteredText, evaluatedWith: answerField)
+        waitForExpectations(timeout: 15)
         app.buttons["Submit"].tap()
+        let previousAnswer = app.staticTexts["previous-answer"]
         XCTAssertTrue(
-            app.staticTexts["Previous answer: にほんご入力"].waitForExistence(timeout: 15),
+            previousAnswer.waitForExistence(timeout: 15),
             "Submitted Japanese text was not shown after rotation"
         )
+        XCTAssertTrue(previousAnswer.label.contains("にほんご入力"))
         attachScreenshot(named: "gameplay-landscape")
     }
 
     func testJapaneseLocalizationLaunchArgument() {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments += ["-language", "ja"]
         app.launch()
@@ -63,6 +71,7 @@ final class AnyDeGoUITests: XCTestCase {
     }
 
     func testAccessibilityTextSizeAndReducedMotionLaunch() {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
         app.launchArguments += [
             "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityExtraExtraExtraLarge",
@@ -74,7 +83,11 @@ final class AnyDeGoUITests: XCTestCase {
     }
 
     private func launch() -> XCUIApplication {
+        XCUIDevice.shared.orientation = .portrait
         let app = XCUIApplication()
+        // Keep UI performance from consuming a live round while a clean CI simulator
+        // boots, rotates, and brings up its first keyboard.
+        app.launchArguments += ["-seconds", "300", "-wrongAnswerPenalty", "NO"]
         app.launch()
         return app
     }
@@ -84,5 +97,13 @@ final class AnyDeGoUITests: XCTestCase {
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
+    }
+
+    private func reveal(_ element: XCUIElement, in app: XCUIApplication) -> Bool {
+        for _ in 0..<4 {
+            if element.waitForExistence(timeout: 2) { return true }
+            app.swipeUp()
+        }
+        return element.waitForExistence(timeout: 2)
     }
 }

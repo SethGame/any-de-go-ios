@@ -193,7 +193,11 @@ struct GameView: View {
 
     private var answerArea: some View {
         VStack(spacing: 8) {
-            if !session.previousWrongAnswer.isEmpty { Text("Previous answer: \(session.previousWrongAnswer)").foregroundStyle(.yellow) }
+            if !session.previousWrongAnswer.isEmpty {
+                Text("Previous answer: \(session.previousWrongAnswer)")
+                    .foregroundStyle(.yellow)
+                    .accessibilityIdentifier("previous-answer")
+            }
             if session.almost { Text("Almost — check the reading or spelling.").foregroundStyle(.yellow).fontWeight(.bold) }
             ViewThatFits(in: .horizontal) {
                 HStack { answerField; answerButtons }
@@ -205,6 +209,7 @@ struct GameView: View {
     private var answerField: some View {
         TextField("Your answer", text: $answer).textFieldStyle(.roundedBorder).foregroundStyle(.black).font(.title3)
             .focused($answerFocused).submitLabel(.go).onSubmit(submit)
+            .accessibilityIdentifier("answer-field")
     }
 
     private var answerButtons: some View {
