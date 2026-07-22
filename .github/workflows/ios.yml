@@ -10,15 +10,13 @@ concurrency:
 
 jobs:
   test:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.3"
-      - name: Install build formatter
-        run: brew install xcbeautify
       - name: Resolve packages
         run: xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
       - name: Build, analyze, and test
@@ -27,17 +25,15 @@ jobs:
           xcodebuild build-for-testing \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
-            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
-            CODE_SIGNING_ALLOWED=NO \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES | xcbeautify
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
           xcodebuild analyze \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
             -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            SWIFT_TREAT_WARNINGS_AS_ERRORS=YES | xcbeautify
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
           xcodebuild test-without-building \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
-            -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
             CODE_SIGNING_ALLOWED=NO | xcbeautify

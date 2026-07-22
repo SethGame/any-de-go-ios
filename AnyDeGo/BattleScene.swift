@@ -35,8 +35,9 @@ final class BattleScene: SKScene {
         setStage(stage, force: true)
     }
 
-    func setStage(_ index: Int, force: Bool = false) {
-        guard force || index != stage else { return }
+    @discardableResult
+    func setStage(_ index: Int, force: Bool = false) -> Bool {
+        guard force || index != stage else { return false }
         stage = min(max(index, 0), 3)
         world.removeAllChildren()
         let palettes: [(SKColor, SKColor, SKColor)] = [
@@ -51,6 +52,7 @@ final class BattleScene: SKScene {
         addBand(color: palette.2.withAlphaComponent(0.42), y: 0.03, height: 0.15, speed: 7)
         addDecorations(color: palette.1)
         makeEnemy(color: stage == 3 ? .white : .black)
+        return true
     }
 
     private func addBackdrop() {

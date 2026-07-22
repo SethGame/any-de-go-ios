@@ -4,6 +4,12 @@ Any De Go is a native, offline iPhone and iPad study game inspired by the pacing
 
 Import personal decks from `.xlsx`, `.csv`, `.tsv`, `.txt`, or Anki `.apkg` files, map their fields, review import quality, and play configurable timed battles across eight difficulty levels. Imported files and settings remain on the device; the app has no accounts, analytics, CloudKit, or network service.
 
+## Gameplay
+
+| iPhone | iPad |
+| --- | --- |
+| ![Any De Go gameplay on iPhone](.github/screenshots/iphone-gameplay.jpg) | ![Any De Go gameplay on iPad](.github/screenshots/ipad-gameplay.jpg) |
+
 ## Requirements
 
 - macOS 15.6 or newer
@@ -19,7 +25,7 @@ From Terminal:
 ```sh
 xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
 xcodebuild test -project AnyDeGo.xcodeproj -scheme AnyDeGo \
-  -destination 'platform=iOS Simulator,name=iPhone 16,OS=latest' \
+  -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=latest' \
   CODE_SIGNING_ALLOWED=NO
 ```
 

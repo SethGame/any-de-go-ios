@@ -210,9 +210,19 @@ enum KanjiDeckNormalizer {
             copy.values["difficulty"] = String(min(8, 1 + (index * 8 / max(sorted.count, 1))))
             return copy
         }
-        var warnings = preview.warnings
-        if discarded > 0 { warnings.append(.init(kind: .discardedRows, count: discarded, message: String(localized: "\(discarded) rows without a kanji prompt and kana reading were discarded."))) }
-        return QualityAnalyzer.analyze(.init(columns: ["prompt", "answer", "definition", "difficulty"].map { .init(id: $0, name: $0) }, rows: rows, warnings: warnings))
+        var result = QualityAnalyzer.analyze(.init(
+            columns: ["prompt", "answer", "definition", "difficulty"].map { .init(id: $0, name: $0) },
+            rows: rows,
+            warnings: preview.warnings
+        ))
+        if discarded > 0 {
+            result.warnings.append(.init(
+                kind: .discardedRows,
+                count: discarded,
+                message: String(localized: "\(discarded) rows without a kanji prompt and kana reading were discarded.")
+            ))
+        }
+        return result
     }
 
     static func cleanText(_ value: String) -> String {
@@ -229,7 +239,16 @@ enum KanjiDeckNormalizer {
         return cleanText(withoutAnnotations)
     }
 
-    static func containsKanji(_ value: String) -> Bool { value.range(of: #"[\u{3400}-\u{4DBF}\u{4E00}-\u{9FFF}\u{F900}-\u{FAFF}]"#, options: .regularExpression) != nil }
+    static func containsKanji(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            switch scalar.value {
+            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF:
+                true
+            default:
+                false
+            }
+        }
+    }
     static func extractKana(_ value: String) -> String {
         let cleaned = AnswerMatcher.normalize(cleanText(value))
         var parts: [String] = [], current = ""

@@ -1,5 +1,6 @@
 import XCTest
 
+@MainActor
 final class AnyDeGoUITests: XCTestCase {
     override func setUpWithError() throws {
         continueAfterFailure = false
@@ -34,6 +35,7 @@ final class AnyDeGoUITests: XCTestCase {
         XCTAssertTrue(app.textFields["Your answer"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.buttons["Submit"].exists)
         XCTAssertTrue(app.buttons["Skip"].exists)
+        attachScreenshot(named: "gameplay-portrait")
 
         XCUIDevice.shared.orientation = .landscapeLeft
         XCTAssertTrue(app.textFields["Your answer"].waitForExistence(timeout: 3))
@@ -41,6 +43,7 @@ final class AnyDeGoUITests: XCTestCase {
         app.textFields["Your answer"].typeText("にほんご入力")
         app.buttons["Submit"].tap()
         XCTAssertTrue(app.staticTexts["Previous answer: にほんご入力"].waitForExistence(timeout: 3))
+        attachScreenshot(named: "gameplay-landscape")
     }
 
     func testJapaneseLocalizationLaunchArgument() {
@@ -66,5 +69,12 @@ final class AnyDeGoUITests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
         return app
+    }
+
+    private func attachScreenshot(named name: String) {
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 }

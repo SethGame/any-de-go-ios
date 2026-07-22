@@ -86,6 +86,7 @@ struct GameView: View {
     @State private var resumeCountdown = 0
     @State private var resumeTask: Task<Void, Never>?
     @FocusState private var answerFocused: Bool
+    @ScaledMetric(relativeTo: .largeTitle) private var promptFontSize = 64
     @AppStorage("animationIntensity") private var animationIntensity = "normal"
 
     init(launch: GameLaunch, onExit: @escaping () -> Void, onChangeSetup: @escaping () -> Void) {
@@ -127,9 +128,13 @@ struct GameView: View {
         .preferredColorScheme(.dark)
         .onAppear {
             updateAnimationMode(); scene.setStage(stageIndex)
-            AudioController.shared.startMusic(stage: stageIndex); session.start(); answerFocused = true
+            AudioController.shared.startMusic(stage: stageIndex); AudioController.shared.play(.appear); session.start(); answerFocused = true
         }
-        .onChange(of: session.index) { _, _ in scene.setStage(stageIndex); AudioController.shared.play(.appear); AudioController.shared.startMusic(stage: stageIndex); answer = ""; answerFocused = true }
+        .onChange(of: session.index) { _, _ in
+            let changedStage = scene.setStage(stageIndex)
+            AudioController.shared.play(changedStage ? .appear : .charge)
+            AudioController.shared.startMusic(stage: stageIndex); answer = ""; answerFocused = true
+        }
         .onChange(of: session.secondsLeft) { _, seconds in
             if seconds == 5 { AudioController.shared.play(.warning) }
         }
@@ -181,7 +186,7 @@ struct GameView: View {
         let scale = launch.configuration.promptGrowthEnabled && !systemReduceMotion && animationIntensity == "normal" ? 1 + elapsed * 0.35 : 1
         return VStack(spacing: 8) {
             Text("LEVEL \(card.difficulty)").font(.caption.bold()).tracking(3)
-            Text(card.prompt).font(.system(size: 64, weight: .black, design: .rounded)).minimumScaleFactor(0.35).multilineTextAlignment(.center).scaleEffect(scale)
+            Text(card.prompt).font(.system(size: promptFontSize, weight: .black, design: .rounded)).lineLimit(3).minimumScaleFactor(0.35).multilineTextAlignment(.center).scaleEffect(scale)
                 .shadow(color: .black, radius: 5, y: 3).animation(animationIntensity == "off" ? nil : .linear(duration: 1), value: session.secondsLeft)
         }.foregroundStyle(.white).accessibilityElement(children: .combine).accessibilityLabel("Prompt: \(card.prompt)")
     }
@@ -233,7 +238,7 @@ struct GameView: View {
                 Text(result.card.prompt).font(.title2)
                 Text(result.card.answer).font(.title.bold()).foregroundStyle(.orange)
                 if !result.card.definition.isEmpty { Text(result.card.definition).foregroundStyle(.secondary).multilineTextAlignment(.center) }
-                Button("Continue") { session.continueAfterMiss(); answerFocused = true }.buttonStyle(.borderedProminent).tint(.orange)
+                Button("Continue") { session.continueAfterMiss(); AudioController.shared.play(.charge); answerFocused = true }.buttonStyle(.borderedProminent).tint(.orange)
             }.padding(28).frame(maxWidth: 520).background(.regularMaterial, in: .rect(cornerRadius: 20))
         }.foregroundStyle(.white)
     }
@@ -264,7 +269,8 @@ struct GameView: View {
     }
 
     private func updateAnimationMode() {
-        scene.animationMode = systemReduceMotion ? .reduced : (BattleAnimationMode(rawValue: animationIntensity) ?? .normal)
+        let selected = BattleAnimationMode(rawValue: animationIntensity) ?? .normal
+        scene.animationMode = selected == .off ? .off : (systemReduceMotion ? .reduced : selected)
     }
 
     private func replay() {
@@ -272,6 +278,7 @@ struct GameView: View {
         answer = ""
         session = GameSessionController(rounds: launch.rounds, configuration: launch.configuration)
         scene.setStage(stageIndex, force: true)
+        AudioController.shared.play(.appear)
         AudioController.shared.startMusic(stage: stageIndex)
         session.start()
         answerFocused = true
