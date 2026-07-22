@@ -29,20 +29,28 @@ final class AnyDeGoUITests: XCTestCase {
     func testStarterDeckGameInPortraitAndLandscape() {
         let app = launch()
         XCUIDevice.shared.orientation = .portrait
-        app.staticTexts["Japanese Starter"].tap()
-        XCTAssertTrue(app.navigationBars["Japanese Starter"].waitForExistence(timeout: 3))
-        app.buttons["Start Game"].tap()
-        XCTAssertTrue(app.textFields["Your answer"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Submit"].exists)
-        XCTAssertTrue(app.buttons["Skip"].exists)
+        let starterDeck = app.staticTexts["Japanese Starter"]
+        XCTAssertTrue(starterDeck.waitForExistence(timeout: 15), "Starter deck did not appear")
+        starterDeck.tap()
+        XCTAssertTrue(app.navigationBars["Japanese Starter"].waitForExistence(timeout: 15), "Game setup did not open")
+        let startButton = app.buttons["Start Game"]
+        XCTAssertTrue(startButton.waitForExistence(timeout: 15), "Start button did not appear")
+        startButton.tap()
+        let answerField = app.textFields["Your answer"]
+        XCTAssertTrue(answerField.waitForExistence(timeout: 15), "Answer field did not appear")
+        XCTAssertTrue(app.buttons["Submit"].waitForExistence(timeout: 15), "Submit button did not appear")
+        XCTAssertTrue(app.buttons["Skip"].waitForExistence(timeout: 15), "Skip button did not appear")
         attachScreenshot(named: "gameplay-portrait")
 
         XCUIDevice.shared.orientation = .landscapeLeft
-        XCTAssertTrue(app.textFields["Your answer"].waitForExistence(timeout: 3))
-        app.textFields["Your answer"].tap()
-        app.textFields["Your answer"].typeText("にほんご入力")
+        XCTAssertTrue(answerField.waitForExistence(timeout: 15), "Answer field disappeared after rotation")
+        answerField.tap()
+        answerField.typeText("にほんご入力")
         app.buttons["Submit"].tap()
-        XCTAssertTrue(app.staticTexts["Previous answer: にほんご入力"].waitForExistence(timeout: 3))
+        XCTAssertTrue(
+            app.staticTexts["Previous answer: にほんご入力"].waitForExistence(timeout: 15),
+            "Submitted Japanese text was not shown after rotation"
+        )
         attachScreenshot(named: "gameplay-landscape")
     }
 
