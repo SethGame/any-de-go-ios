@@ -15,7 +15,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: maxim-lobanov/setup-xcode@v1
         with:
           xcode-version: "26.3"
@@ -24,9 +24,11 @@ jobs:
       - name: Build, analyze, and test
         run: |
           set -o pipefail
+          mkdir -p Artifacts
           xcodebuild build-for-testing \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
+            -testPlan PR \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
           xcodebuild analyze \
@@ -37,5 +39,15 @@ jobs:
           xcodebuild test-without-building \
             -project AnyDeGo.xcodeproj \
             -scheme AnyDeGo \
+            -testPlan PR \
             -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
+            -resultBundlePath Artifacts/PR.xcresult \
             CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Upload test results and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pr-xcresult
+          path: Artifacts
+          retention-days: 14
+          if-no-files-found: ignore

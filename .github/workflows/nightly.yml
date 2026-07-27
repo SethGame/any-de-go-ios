@@ -1,0 +1,178 @@
+name: iOS Nightly Stress and Performance
+
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ios-nightly-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  stress:
+    name: Stress and gameplay soak
+    runs-on: macos-26
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v5
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
+      - name: Run generated limit, persistence, fuzz, and gameplay soak workloads
+        run: |
+          set -o pipefail
+          mkdir -p Artifacts
+          xcodebuild test \
+            -project AnyDeGo.xcodeproj \
+            -scheme AnyDeGo \
+            -testPlan Stress \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
+            -parallel-testing-enabled NO \
+            -resultBundlePath Artifacts/Stress.xcresult \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Upload stress results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: stress-and-soak
+          path: Artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+
+  sanitizer:
+    name: Sanitizer (${{ matrix.sanitizer }})
+    runs-on: macos-26
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        sanitizer:
+          - address
+          - thread
+    steps:
+      - uses: actions/checkout@v5
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
+      - name: Run parser, engine, cancellation, and persistence tests
+        env:
+          SANITIZER: ${{ matrix.sanitizer }}
+        run: |
+          set -o pipefail
+          mkdir -p Artifacts
+          if [[ "$SANITIZER" == "address" ]]; then
+            sanitizer_flag="-enableAddressSanitizer YES"
+          else
+            sanitizer_flag="-enableThreadSanitizer YES"
+          fi
+          xcodebuild test \
+            -project AnyDeGo.xcodeproj \
+            -scheme AnyDeGo \
+            -testPlan Stress \
+            -destination 'platform=iOS Simulator,name=iPhone 17 Pro,OS=26.2,arch=arm64' \
+            -parallel-testing-enabled NO \
+            -only-testing:AnyDeGoTests \
+            -resultBundlePath "Artifacts/Sanitizer-${SANITIZER}.xcresult" \
+            $sanitizer_flag \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Upload sanitizer results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-${{ matrix.sanitizer }}
+          path: Artifacts
+          retention-days: 14
+          if-no-files-found: ignore
+
+  performance:
+    name: Performance (${{ matrix.build }}, ${{ matrix.device }})
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        build:
+          - Debug
+          - Release
+        device:
+          - iPhone 17 Pro
+          - iPad Pro 13-inch (M5)
+    steps:
+      - uses: actions/checkout@v5
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: "26.3"
+      - name: Resolve packages
+        run: xcodebuild -resolvePackageDependencies -project AnyDeGo.xcodeproj -scheme AnyDeGo
+      - name: Run three warmed rendering samples
+        env:
+          BUILD: ${{ matrix.build }}
+          DEVICE: ${{ matrix.device }}
+        run: |
+          set -o pipefail
+          mkdir -p Artifacts
+          if [[ "$BUILD" == "Release" ]]; then
+            scheme="AnyDeGo Performance"
+          else
+            scheme="AnyDeGo"
+          fi
+          safe_device="${DEVICE// /-}"
+          xcodebuild test \
+            -project AnyDeGo.xcodeproj \
+            -scheme "$scheme" \
+            -testPlan Performance \
+            -destination "platform=iOS Simulator,name=${DEVICE},OS=26.2,arch=arm64" \
+            -parallel-testing-enabled NO \
+            -resultBundlePath "Artifacts/Performance-${BUILD}-${safe_device}.xcresult" \
+            CODE_SIGNING_ALLOWED=NO | xcbeautify
+      - name: Export metric and screenshot attachments
+        if: always()
+        run: |
+          mkdir -p Artifacts/Attachments
+          result="$(find Artifacts -maxdepth 1 -name '*.xcresult' -print -quit)"
+          if [[ -n "$result" ]]; then
+            xcrun xcresulttool export attachments \
+              --path "$result" \
+              --output-path Artifacts/Attachments || true
+          fi
+      - name: Capture an Instruments gameplay trace
+        env:
+          BUILD: ${{ matrix.build }}
+          DEVICE: ${{ matrix.device }}
+        run: |
+          if [[ "$BUILD" == "Release" ]]; then
+            scheme="AnyDeGo Performance"
+          else
+            scheme="AnyDeGo"
+          fi
+          device_id="$(xcrun simctl list devices booted -j | jq -r '.devices[][] | select(.name == env.DEVICE) | .udid' | head -1)"
+          app_path="$(xcodebuild -project AnyDeGo.xcodeproj -scheme "$scheme" \
+            -destination "platform=iOS Simulator,id=${device_id}" -showBuildSettings |
+            awk -F ' = ' '/TARGET_BUILD_DIR/{directory=$2} /WRAPPER_NAME/{wrapper=$2} END{print directory \"/\" wrapper}')"
+          xcrun simctl install "$device_id" "$app_path"
+          launch_output="$(xcrun simctl launch "$device_id" com.sethgame.anydego \
+            --automated-soak --performance-testing -seconds 300)"
+          app_pid="${launch_output##*: }"
+          xcrun xctrace record \
+            --template 'Time Profiler' \
+            --device "$device_id" \
+            --attach "$app_pid" \
+            --time-limit 30s \
+            --no-prompt \
+            --output "Artifacts/Gameplay-${BUILD}-${DEVICE// /-}.trace"
+      - name: Upload performance metrics, traces, and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-${{ matrix.build }}-${{ strategy.job-index }}
+          path: Artifacts
+          retention-days: 14
+          if-no-files-found: ignore

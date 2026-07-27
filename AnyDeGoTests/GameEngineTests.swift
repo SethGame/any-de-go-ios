@@ -158,6 +158,66 @@ final class GameEngineTests: XCTestCase {
         XCTAssertTrue(scoring.isFinished)
     }
 
+    @MainActor
+    func testDeadlineWinsBeforeDelayedTimerCallback() {
+        let clock = ManualGameClock()
+        let target = card("deadline", answer: "answer", difficulty: 1)
+        let session = GameSessionController(
+            rounds: [target],
+            configuration: .init(levels: [1], secondsPerQuestion: 3, lives: 1),
+            clock: clock
+        )
+        session.start()
+        clock.advance(by: 3, firingTimer: false)
+        XCTAssertFalse(session.submit("answer", for: target.id).correct)
+        XCTAssertEqual(session.results.map(\.status), [.timedOut])
+        XCTAssertTrue(session.isFinished)
+    }
+
+    @MainActor
+    func testDuplicateSubmissionForResolvedCardIsIgnored() {
+        let first = card("first", answer: "answer", difficulty: 1)
+        let second = card("second", answer: "answer", difficulty: 1)
+        let session = GameSessionController(
+            rounds: [first, second],
+            configuration: .init(levels: [1]),
+            clock: ManualGameClock()
+        )
+        session.start()
+        XCTAssertTrue(session.submit("answer", for: first.id).correct)
+        XCTAssertFalse(session.submit("answer", for: first.id).correct)
+        XCTAssertEqual(session.score, 1)
+        XCTAssertEqual(session.index, 1)
+        XCTAssertEqual(session.results.count, 1)
+        XCTAssertEqual(session.currentCard?.id, second.id)
+    }
+
+    @MainActor
+    func testStaleAttemptTokenCannotResolveConsecutiveRepeatedCard() {
+        let repeated = card("repeat", answer: "answer", difficulty: 1)
+        let session = GameSessionController(
+            rounds: [repeated, repeated],
+            configuration: .init(
+                levels: [1],
+                questionLayout: .custom,
+                customQuestionCount: 2
+            ),
+            clock: ManualGameClock()
+        )
+        session.start()
+        let firstToken = session.currentRoundToken
+        XCTAssertTrue(session.submit(repeated.answer, for: firstToken).correct)
+        XCTAssertFalse(session.submit(repeated.answer, for: firstToken).correct)
+        XCTAssertEqual(session.score, 1)
+        XCTAssertEqual(session.index, 1)
+
+        let secondToken = session.currentRoundToken
+        XCTAssertNotEqual(firstToken, secondToken)
+        XCTAssertTrue(session.submit(repeated.answer, for: secondToken).correct)
+        XCTAssertEqual(session.score, 2)
+        XCTAssertTrue(session.isFinished)
+    }
+
     private func card(_ prompt: String, answer: String = "answer", difficulty: Int) -> CardSnapshot {
         CardSnapshot(id: UUID(), prompt: prompt, answer: answer, definition: "", difficulty: difficulty)
     }
@@ -180,17 +240,28 @@ private struct SeededRandomNumberGenerator: RandomNumberGenerator {
 @MainActor
 private final class ManualGameClock: GameClock {
     private var action: (@MainActor @Sendable () -> Void)?
+    private var interval: TimeInterval = 1
+    private(set) var now: TimeInterval = 0
 
     func scheduleRepeating(
         every interval: TimeInterval,
         action: @escaping @MainActor @Sendable () -> Void
     ) -> any GameTimerToken {
+        self.interval = interval
         self.action = action
         return Token(clock: self)
     }
 
     func fire(times: Int = 1) {
-        for _ in 0..<times { action?() }
+        for _ in 0..<times {
+            now += interval
+            action?()
+        }
+    }
+
+    func advance(by duration: TimeInterval, firingTimer: Bool) {
+        now += duration
+        if firingTimer { action?() }
     }
 
     private final class Token: GameTimerToken {

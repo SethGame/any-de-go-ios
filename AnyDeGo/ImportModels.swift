@@ -44,19 +44,44 @@ protocol DeckImporter: Sendable {
 }
 
 enum DeckImportError: LocalizedError {
-    case unsupportedType, unreadable, empty, tooManyCards, unsupportedSpreadsheet, encryptedSpreadsheet, malformedPackage, unsupportedAnkiVersion, noKanjiCards
+    case unsupportedType
+    case unreadable
+    case empty
+    case limitExceeded(ImportLimitKind)
+    case unsupportedSpreadsheet
+    case encryptedSpreadsheet
+    case malformedPackage
+    case unsupportedAnkiVersion
+    case noKanjiCards
+
     var errorDescription: String? {
         switch self {
         case .unsupportedType: String(localized: "Unsupported file type. Choose XLSX, CSV, TSV, TXT, or APKG.")
         case .unreadable: String(localized: "The selected file could not be read.")
         case .empty: String(localized: "No usable rows were found in this file.")
-        case .tooManyCards: String(localized: "A deck may contain at most 100,000 cards.")
+        case let .limitExceeded(kind): limitDescription(kind)
         case .unsupportedSpreadsheet: String(localized: "Legacy XLS and encrypted workbooks are not supported. Export as XLSX or CSV.")
         case .encryptedSpreadsheet: String(localized: "Encrypted spreadsheets are not supported.")
         case .malformedPackage: String(localized: "This Anki package is damaged or uses an unsupported format.")
         case .unsupportedAnkiVersion: String(localized: "This Anki package was created by a newer unsupported version of Anki.")
-        case .noKanjiCards: String(localized: "No cards containing both kanji and a kana reading were found.")
+            case .noKanjiCards: String(localized: "No cards containing both kanji and a kana reading were found.")
         }
+    }
+
+    private func limitDescription(_ kind: ImportLimitKind) -> String {
+        let value: String.LocalizationValue = switch kind {
+        case .sourceFile: "The selected file exceeds the 512 MiB import limit."
+        case .collection: "An Anki collection exceeds the 512 MiB expansion limit."
+        case .cards: "A deck may contain at most 100,000 cards."
+        case .columns: "A file may contain at most 256 columns."
+        case .rawCell: "A cell exceeds the 64 KiB import limit."
+        case .prompt: "A prompt exceeds the 16 KiB import limit."
+        case .answer: "An answer exceeds the 16 KiB import limit."
+        case .definition: "A definition exceeds the 64 KiB import limit."
+        case .answerAlternatives: "An answer may contain at most 128 alternatives."
+        case .legacyModelJSON: "A legacy Anki model exceeds the 8 MiB metadata limit."
+        }
+        return String(localized: value, table: "LimitErrors")
     }
 }
 
@@ -103,20 +128,47 @@ enum ImportNormalization {
     }
 
     static func cards(from preview: ImportPreview, mapping: ColumnMapping) -> [StudyCard] {
-        preview.rows.compactMap { row in
+        (try? validatedCards(from: preview, mapping: mapping)) ?? []
+    }
+
+    static func validatedCards(
+        from preview: ImportPreview,
+        mapping: ColumnMapping
+    ) throws -> [StudyCard] {
+        var cards: [StudyCard] = []
+        cards.reserveCapacity(preview.rows.count)
+        for row in preview.rows {
+            try Task.checkCancellation()
             let prompt = row.values[mapping.prompt, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
             let rawAnswer = row.values[mapping.answer, default: ""].trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !prompt.isEmpty, !rawAnswer.isEmpty else { return nil }
+            guard !prompt.isEmpty, !rawAnswer.isEmpty else { continue }
+            let definition = mapping.definition.flatMap { row.values[$0] } ?? ""
+            try ImportLimits.validateMappedFields(
+                prompt: prompt,
+                answer: rawAnswer,
+                definition: definition
+            )
             var seenAnswers = Set<String>()
             let answers = rawAnswer.split(separator: ";").map {
                 String($0).trimmingCharacters(in: .whitespacesAndNewlines)
             }.filter { !$0.isEmpty && seenAnswers.insert(AnswerMatcher.normalize($0)).inserted }
-            guard !answers.isEmpty else { return nil }
+            guard !answers.isEmpty else { continue }
             let answer = answers.joined(separator: ";")
             let rawDifficulty = mapping.difficulty.flatMap { row.values[$0] }
             let difficulty = parseDifficulty(rawDifficulty, answer: answer)
-            return StudyCard(prompt: prompt, answer: answer, definition: mapping.definition.flatMap { row.values[$0] } ?? "", difficulty: difficulty)
+            cards.append(
+                StudyCard(
+                    prompt: prompt,
+                    answer: answer,
+                    definition: definition,
+                    difficulty: difficulty
+                )
+            )
         }
+        guard cards.count <= ImportLimits.maximumCards else {
+            throw DeckImportError.limitExceeded(.cards)
+        }
+        return cards
     }
 
     static func parseDifficulty(_ raw: String?, answer: String) -> Int {

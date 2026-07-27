@@ -8,6 +8,7 @@ actor ImportService {
         let didAccess = url.startAccessingSecurityScopedResource()
         defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
         try Task.checkCancellation()
+        try ImportLimits.validateSource(url)
         let ext = url.pathExtension.lowercased()
         let preview: ImportPreview
         switch ext {
@@ -19,7 +20,7 @@ actor ImportService {
         default: throw DeckImportError.unsupportedType
         }
         try Task.checkCancellation()
-        guard preview.rows.count <= 100_000 else { throw DeckImportError.tooManyCards }
+        try ImportLimits.validatePreview(preview)
         return mode == .kanji ? try KanjiDeckNormalizer.normalize(preview) : QualityAnalyzer.analyze(preview)
     }
 }
@@ -31,14 +32,41 @@ struct DelimitedDeckImporter: DeckImporter {
     func preview(_ url: URL, mode: ImportMode) async throws -> ImportPreview { try load(url) }
 
     func load(_ url: URL) throws -> ImportPreview {
-        let data = try Data(contentsOf: url, options: .mappedIfSafe)
-        guard let text = decode(data) else { throw DeckImportError.unreadable }
-        let activeDelimiter = declaredDelimiter(in: text) ?? delimiter
-        let declaredHeader = declaredColumns(in: text, delimiter: activeDelimiter)
-        let matrix = parse(text, delimiter: activeDelimiter)
+        try ImportLimits.validateSource(url)
+        let prefixHandle = try FileHandle(forReadingFrom: url)
+        let prefix = try prefixHandle.read(upToCount: 64 * 1_024) ?? Data()
+        try prefixHandle.close()
+        let littleEndianUTF16 = prefix.starts(with: [0xFF, 0xFE])
+        let bigEndianUTF16 = prefix.starts(with: [0xFE, 0xFF])
+        let utf16 = littleEndianUTF16 || bigEndianUTF16
+        let metadataText: String
+        let matrix: [[String]]
+        let activeDelimiter: Character
+        let declaredHeader: [String]?
+        if utf16 {
+            guard let text = decode(prefix) else { throw DeckImportError.unreadable }
+            metadataText = text
+            activeDelimiter = declaredDelimiter(in: text) ?? delimiter
+            declaredHeader = declaredColumns(in: text, delimiter: activeDelimiter)
+            matrix = try parseUTF16File(
+                url,
+                littleEndian: littleEndianUTF16,
+                delimiter: activeDelimiter
+            )
+        } else {
+            let text = String(decoding: prefix, as: UTF8.self)
+            metadataText = text
+            activeDelimiter = declaredDelimiter(in: text) ?? delimiter
+            declaredHeader = declaredColumns(in: text, delimiter: activeDelimiter)
+            matrix = try parseUTF8File(url, delimiter: activeDelimiter)
+        }
+        _ = metadataText
         guard !matrix.isEmpty else { throw DeckImportError.empty }
         let hasHeader = declaredHeader != nil || !ankiHeaderless || looksLikeHeader(matrix[0])
         let width = matrix.map(\.count).max() ?? 0
+        guard width <= ImportLimits.maximumColumns else {
+            throw DeckImportError.limitExceeded(.columns)
+        }
         let header = ImportNormalization.uniqueHeaders(declaredHeader ?? (hasHeader ? matrix[0] : (0..<width).map { "Field \($0 + 1)" }))
         let body = hasHeader && declaredHeader == nil ? matrix.dropFirst() : matrix[...]
         let rows = body.filter { $0.contains(where: { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) }.map { values in
@@ -49,9 +77,31 @@ struct DelimitedDeckImporter: DeckImporter {
     }
 
     private func decode(_ data: Data) -> String? {
-        if data.starts(with: [0xFF, 0xFE]) { return String(data: data, encoding: .utf16LittleEndian) }
-        if data.starts(with: [0xFE, 0xFF]) { return String(data: data, encoding: .utf16BigEndian) }
+        if data.starts(with: [0xFF, 0xFE]) {
+            return decodeCompleteUTF16Prefix(data, littleEndian: true)
+        }
+        if data.starts(with: [0xFE, 0xFF]) {
+            return decodeCompleteUTF16Prefix(data, littleEndian: false)
+        }
         return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16)
+    }
+
+    private func decodeCompleteUTF16Prefix(_ data: Data, littleEndian: Bool) -> String? {
+        var complete = Data(data.prefix(data.count - data.count % 2))
+        if complete.count >= 4 {
+            let penultimate = complete.index(complete.endIndex, offsetBy: -2)
+            let final = complete.index(after: penultimate)
+            let first = UInt16(complete[penultimate])
+            let second = UInt16(complete[final])
+            let finalUnit = littleEndian ? first | second << 8 : first << 8 | second
+            if (0xD800...0xDBFF).contains(finalUnit) {
+                complete.removeLast(2)
+            }
+        }
+        return String(
+            data: complete,
+            encoding: littleEndian ? .utf16LittleEndian : .utf16BigEndian
+        )
     }
 
     private func looksLikeHeader(_ row: [String]) -> Bool {
@@ -83,28 +133,243 @@ struct DelimitedDeckImporter: DeckImporter {
         return ["#separator:", "#html:", "#notetype:", "#deck:", "#tags column:", "#guid column:", "#columns:"].contains { first.hasPrefix($0) }
     }
 
-    private func parse(_ text: String, delimiter: Character) -> [[String]] {
-        var rows: [[String]] = [], row: [String] = [], cell = "", quoted = false
-        let characters = Array(text)
-        var i = 0
-        while i < characters.count {
-            let character = characters[i]
-            if character == "\"" {
-                if quoted, i + 1 < characters.count, characters[i + 1] == "\"" { cell.append("\""); i += 2; continue }
-                quoted.toggle(); i += 1; continue
+    private func parse(_ text: String, delimiter: Character) throws -> [[String]] {
+        var parser = DelimitedCharacterParser(delimiter: delimiter)
+        try parser.consume(text)
+        return try parser.finish()
+    }
+
+    private func parseUTF16File(
+        _ url: URL,
+        littleEndian: Bool,
+        delimiter: Character
+    ) throws -> [[String]] {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        try handle.seek(toOffset: 2)
+        let encoding: String.Encoding = littleEndian ? .utf16LittleEndian : .utf16BigEndian
+        var pending = Data()
+        var parser = DelimitedCharacterParser(delimiter: delimiter)
+
+        while let chunk = try handle.read(upToCount: 64 * 1_024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            pending.append(chunk)
+            var processCount = pending.count - pending.count % 2
+            if processCount >= 2 {
+                let penultimateIndex = pending.index(pending.startIndex, offsetBy: processCount - 2)
+                let finalIndex = pending.index(after: penultimateIndex)
+                let first = UInt16(pending[penultimateIndex])
+                let second = UInt16(pending[finalIndex])
+                let finalUnit = littleEndian ? first | second << 8 : first << 8 | second
+                if (0xD800...0xDBFF).contains(finalUnit) {
+                    processCount -= 2
+                }
             }
-            if character == delimiter, !quoted { row.append(cell); cell = ""; i += 1; continue }
-            if (character == "\n" || character == "\r"), !quoted {
-                if character == "\r", i + 1 < characters.count, characters[i + 1] == "\n" { i += 1 }
-                row.append(cell); cell = ""
-                if row.contains(where: { !$0.isEmpty }), !isMetadataDirective(row) { rows.append(row) }
-                row = []; i += 1; continue
+            guard processCount > 0 else { continue }
+            let segment = pending.prefix(processCount)
+            guard let text = String(data: segment, encoding: encoding) else {
+                throw DeckImportError.unreadable
             }
-            cell.append(character); i += 1
+            try parser.consume(text)
+            pending = Data(pending.dropFirst(processCount))
         }
-        row.append(cell)
-        if row.contains(where: { !$0.isEmpty }), !isMetadataDirective(row) { rows.append(row) }
+        guard pending.isEmpty else { throw DeckImportError.unreadable }
+        return try parser.finish()
+    }
+
+    private func parseUTF8File(_ url: URL, delimiter: Character) throws -> [[String]] {
+        guard let delimiterByte = String(delimiter).utf8.first,
+              String(delimiter).utf8.count == 1
+        else { throw DeckImportError.unreadable }
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var rows: [[String]] = []
+        var row: [String] = []
+        var cell = Data()
+        var quoted = false
+        var previousWasQuote = false
+        var skipLineFeed = false
+        var firstCell = true
+
+        func finishCell() throws {
+            guard cell.count <= ImportLimits.maximumRawCellBytes else {
+                throw DeckImportError.limitExceeded(.rawCell)
+            }
+            guard var value = String(data: cell, encoding: .utf8) else {
+                throw DeckImportError.unreadable
+            }
+            if firstCell {
+                value.removePrefix("\u{feff}")
+                firstCell = false
+            }
+            row.append(value)
+            cell.removeAll(keepingCapacity: true)
+            guard row.count <= ImportLimits.maximumColumns else {
+                throw DeckImportError.limitExceeded(.columns)
+            }
+        }
+        func finishRow() throws {
+            try finishCell()
+            if row.contains(where: { !$0.isEmpty }), !isMetadataDirective(row) {
+                rows.append(row)
+                guard rows.count <= ImportLimits.maximumCards + 1 else {
+                    throw DeckImportError.limitExceeded(.cards)
+                }
+            }
+            row = []
+        }
+        func append(_ byte: UInt8) throws {
+            if byte == 0 { throw DeckImportError.unreadable }
+            cell.append(byte)
+            guard cell.count <= ImportLimits.maximumRawCellBytes else {
+                throw DeckImportError.limitExceeded(.rawCell)
+            }
+        }
+
+        while let chunk = try handle.read(upToCount: 64 * 1_024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            for byte in chunk {
+                if skipLineFeed {
+                    skipLineFeed = false
+                    if byte == 0x0A { continue }
+                }
+                if byte == 0x22 {
+                    if quoted, previousWasQuote {
+                        try append(byte)
+                        previousWasQuote = false
+                    } else if quoted {
+                        previousWasQuote = true
+                    } else {
+                        quoted = true
+                    }
+                    continue
+                }
+                if previousWasQuote {
+                    quoted = false
+                    previousWasQuote = false
+                }
+                if byte == delimiterByte, !quoted {
+                    try finishCell()
+                    continue
+                }
+                if (byte == 0x0A || byte == 0x0D), !quoted {
+                    try finishRow()
+                    skipLineFeed = byte == 0x0D
+                    continue
+                }
+                try append(byte)
+            }
+        }
+        if previousWasQuote { quoted = false }
+        guard !quoted else { throw DeckImportError.unreadable }
+        if !cell.isEmpty || !row.isEmpty { try finishRow() }
         return rows
+    }
+}
+
+private struct DelimitedCharacterParser {
+    let delimiter: Character
+    private(set) var rows: [[String]] = []
+    private var row: [String] = []
+    private var cell = ""
+    private var cellUTF8Bytes = 0
+    private var quoted = false
+    private var previousWasQuote = false
+    private var skipLineFeed = false
+
+    init(delimiter: Character) {
+        self.delimiter = delimiter
+    }
+
+    mutating func consume(_ text: String) throws {
+        for character in text {
+            try Task.checkCancellation()
+            if character == "\0" { throw DeckImportError.unreadable }
+            if skipLineFeed {
+                skipLineFeed = false
+                if character == "\n" { continue }
+            }
+            if character == "\"" {
+                if quoted, previousWasQuote {
+                    try append("\"")
+                    previousWasQuote = false
+                } else if quoted {
+                    previousWasQuote = true
+                } else {
+                    quoted = true
+                }
+                continue
+            }
+            if previousWasQuote {
+                quoted = false
+                previousWasQuote = false
+            }
+            if character == delimiter, !quoted {
+                try finishCell()
+                continue
+            }
+            if (character == "\n" || character == "\r"), !quoted {
+                try finishRow()
+                skipLineFeed = character == "\r"
+                continue
+            }
+            try append(character)
+        }
+    }
+
+    mutating func finish() throws -> [[String]] {
+        if previousWasQuote {
+            quoted = false
+            previousWasQuote = false
+        }
+        guard !quoted else { throw DeckImportError.unreadable }
+        if !cell.isEmpty || !row.isEmpty { try finishRow() }
+        return rows
+    }
+
+    private mutating func append(_ character: Character) throws {
+        cellUTF8Bytes += String(character).utf8.count
+        guard cellUTF8Bytes <= ImportLimits.maximumRawCellBytes else {
+            throw DeckImportError.limitExceeded(.rawCell)
+        }
+        cell.append(character)
+    }
+
+    private mutating func finishCell() throws {
+        row.append(cell)
+        cell = ""
+        cellUTF8Bytes = 0
+        guard row.count <= ImportLimits.maximumColumns else {
+            throw DeckImportError.limitExceeded(.columns)
+        }
+    }
+
+    private mutating func finishRow() throws {
+        try finishCell()
+        if row.contains(where: { !$0.isEmpty }), !isMetadataDirective(row) {
+            rows.append(row)
+            guard rows.count <= ImportLimits.maximumCards + 1 else {
+                throw DeckImportError.limitExceeded(.cards)
+            }
+        }
+        row = []
+    }
+
+    private func isMetadataDirective(_ row: [String]) -> Bool {
+        guard let first = row.first?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return [
+            "#separator:", "#html:", "#notetype:", "#deck:",
+            "#tags column:", "#guid column:", "#columns:",
+        ].contains { first.hasPrefix($0) }
+    }
+}
+
+private extension String {
+    mutating func removePrefix(_ prefix: String) {
+        guard hasPrefix(prefix) else { return }
+        removeFirst(prefix.count)
     }
 }
 
@@ -114,6 +379,7 @@ struct SpreadsheetDeckImporter: DeckImporter {
     func preview(_ url: URL, mode: ImportMode) async throws -> ImportPreview { try load(url) }
 
     func load(_ url: URL) throws -> ImportPreview {
+        try ImportLimits.validateSource(url)
         let signature = try Data(contentsOf: url, options: .mappedIfSafe).prefix(8)
         if Array(signature) == [0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1] {
             throw DeckImportError.encryptedSpreadsheet
@@ -126,16 +392,32 @@ struct SpreadsheetDeckImporter: DeckImporter {
             let index = min(max(worksheetIndex, 0), paths.count - 1)
             let worksheet = try file.parseWorksheet(at: paths[index])
             let sharedStrings = try file.parseSharedStrings()
-            let positionedRows = (worksheet.data?.rows ?? []).map { row in
-                Dictionary(uniqueKeysWithValues: row.cells.map { cell in
+            let worksheetRows = worksheet.data?.rows ?? []
+            guard worksheetRows.count <= ImportLimits.maximumCards + 1 else {
+                throw DeckImportError.limitExceeded(.cards)
+            }
+            var positionedRows: [[Int: String]] = []
+            positionedRows.reserveCapacity(worksheetRows.count)
+            for row in worksheetRows {
+                try Task.checkCancellation()
+                var positioned: [Int: String] = [:]
+                for cell in row.cells {
                     let value: String
                     if let sharedStrings {
                         value = cell.stringValue(sharedStrings) ?? cell.inlineString?.text ?? cell.value ?? ""
                     } else {
                         value = cell.inlineString?.text ?? cell.value ?? ""
                     }
-                    return (columnIndex(cell.reference.column.value), value)
-                })
+                    guard value.utf8.count <= ImportLimits.maximumRawCellBytes else {
+                        throw DeckImportError.limitExceeded(.rawCell)
+                    }
+                    let column = columnIndex(cell.reference.column.value)
+                    guard column < ImportLimits.maximumColumns else {
+                        throw DeckImportError.limitExceeded(.columns)
+                    }
+                    positioned[column] = value
+                }
+                positionedRows.append(positioned)
             }
             let width = (positionedRows.flatMap { $0.keys }.max() ?? -1) + 1
             let matrix = positionedRows.map { row in

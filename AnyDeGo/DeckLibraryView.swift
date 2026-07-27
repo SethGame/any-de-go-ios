@@ -16,6 +16,7 @@ struct DeckLibraryView: View {
     @State private var replacing: Deck?
     @State private var setupDeck: Deck?
     @State private var launch: GameLaunch?
+    @State private var pendingLaunch: GameLaunch?
     @State private var settings = false
     @State private var renameDeck: Deck?
     @State private var renameText = ""
@@ -67,9 +68,15 @@ struct DeckLibraryView: View {
                 replacing = nil
             }
         }
-        .sheet(item: $setupDeck) { deck in
+        .sheet(item: $setupDeck, onDismiss: presentPendingLaunch) { deck in
             GameSetupView(deck: deck) { config, rounds in
-                setupDeck = nil; launch = GameLaunch(deckID: deck.id, deckName: deck.name, rounds: rounds, configuration: config)
+                pendingLaunch = GameLaunch(
+                    deckID: deck.id,
+                    deckName: deck.name,
+                    rounds: rounds,
+                    configuration: config
+                )
+                setupDeck = nil
             }
         }
         .fullScreenCover(item: $launch) { launch in
@@ -106,6 +113,12 @@ struct DeckLibraryView: View {
         case .ankiText: String(localized: "Anki Text")
         case .ankiPackage: String(localized: "Anki APKG")
         }
+    }
+
+    private func presentPendingLaunch() {
+        guard let pendingLaunch else { return }
+        launch = pendingLaunch
+        self.pendingLaunch = nil
     }
 
     private func perform(_ operation: () throws -> Void) {

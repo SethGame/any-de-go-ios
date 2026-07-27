@@ -1,0 +1,43 @@
+{
+  "configurations" : [
+    {
+      "id" : "B7ADE2D5-D0AB-4168-AF75-3A2CE4CB6481",
+      "name" : "Stress",
+      "options" : {
+        "environmentVariableEntries" : [
+          {
+            "key" : "ANYDEGO_STRESS",
+            "value" : "1"
+          }
+        ]
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:AnyDeGo.xcodeproj",
+      "identifier" : "A50000000000000000000001",
+      "name" : "AnyDeGo"
+    }
+  },
+  "testTargets" : [
+    {
+      "target" : {
+        "containerPath" : "container:AnyDeGo.xcodeproj",
+        "identifier" : "A50000000000000000000002",
+        "name" : "AnyDeGoTests"
+      }
+    },
+    {
+      "selectedTests" : [
+        "GameplaySoakUITests"
+      ],
+      "target" : {
+        "containerPath" : "container:AnyDeGo.xcodeproj",
+        "identifier" : "A50000000000000000000003",
+        "name" : "AnyDeGoUITests"
+      }
+    }
+  ],
+  "version" : 1
+}

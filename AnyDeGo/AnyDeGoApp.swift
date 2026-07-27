@@ -19,8 +19,15 @@ struct AnyDeGoApp: App {
 
     var body: some Scene {
         WindowGroup {
-            DeckLibraryView()
-                .environment(\.locale, Locale(identifier: language))
+            Group {
+                if ProcessInfo.processInfo.arguments.contains("--automated-soak") {
+                    AutomatedSoakView()
+                } else {
+                    DeckLibraryView()
+                }
+            }
+            .environment(\.locale, Locale(identifier: language))
+            .task { AudioController.shared.prepare() }
         }
         .modelContainer(modelContainer)
     }

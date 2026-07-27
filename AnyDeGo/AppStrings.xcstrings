@@ -1,0 +1,26 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "Preparing battle…" : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "バトルを準備中…"
+          }
+        }
+      }
+    },
+    "The deck is no longer available." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "このデッキは利用できなくなりました。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

@@ -9,10 +9,14 @@ struct AnkiPackageImporter: DeckImporter {
 
     func load(_ url: URL) throws -> ImportPreview {
         do {
+            try ImportLimits.validateSource(url)
             guard let archive = Archive(url: url, accessMode: .read) else { throw DeckImportError.malformedPackage }
             let package = try collectionEntry(in: archive)
             let entry = package.entry
-            guard entry.type == .file, entry.uncompressedSize <= 1_073_741_824 else { throw DeckImportError.malformedPackage }
+            guard entry.type == .file else { throw DeckImportError.malformedPackage }
+            guard entry.uncompressedSize <= ImportLimits.maximumCollectionBytes else {
+                throw DeckImportError.limitExceeded(.collection)
+            }
 
             let temporaryDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("any-de-go-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: temporaryDirectory, withIntermediateDirectories: false)
@@ -23,8 +27,13 @@ struct AnkiPackageImporter: DeckImporter {
             do {
                 let output = try FileHandle(forWritingTo: extracted)
                 defer { try? output.close() }
+                var extractedBytes = 0
                 _ = try archive.extract(entry) { chunk in
                     if Task<Never, Never>.isCancelled { throw CancellationError() }
+                    extractedBytes += chunk.count
+                    guard extractedBytes <= ImportLimits.maximumCollectionBytes else {
+                        throw DeckImportError.limitExceeded(.collection)
+                    }
                     try output.write(contentsOf: chunk)
                 }
             }
@@ -96,8 +105,10 @@ struct AnkiPackageImporter: DeckImporter {
 
         var decodedBytes = 0
         var remaining = 1
+        var frameFinished = false
         while let data = try source.read(upToCount: Int(ZSTD_DStreamInSize())), !data.isEmpty {
             if Task<Never, Never>.isCancelled { throw CancellationError() }
+            guard !frameFinished else { throw DeckImportError.malformedPackage }
             try data.withUnsafeBytes { sourceBytes in
                 var input = ZSTD_inBuffer(src: sourceBytes.baseAddress, size: sourceBytes.count, pos: 0)
                 while input.pos < input.size {
@@ -115,11 +126,24 @@ struct AnkiPackageImporter: DeckImporter {
                         try destination.write(contentsOf: produced)
                         decodedBytes += produced.count
                     }
-                    guard ZSTD_isError(remaining) == 0, decodedBytes <= 1_073_741_824 else { throw DeckImportError.malformedPackage }
+                    guard ZSTD_isError(remaining) == 0 else {
+                        throw DeckImportError.malformedPackage
+                    }
+                    if remaining == 0 {
+                        frameFinished = true
+                        guard input.pos == input.size else {
+                            throw DeckImportError.malformedPackage
+                        }
+                    }
+                    guard decodedBytes <= ImportLimits.maximumCollectionBytes else {
+                        throw DeckImportError.limitExceeded(.collection)
+                    }
                 }
             }
         }
-        guard remaining == 0, decodedBytes > 0 else { throw DeckImportError.malformedPackage }
+        guard frameFinished, remaining == 0, decodedBytes > 0 else {
+            throw DeckImportError.malformedPackage
+        }
     }
 
     private func readCollection(_ url: URL, archive: Archive) throws -> ImportPreview {
@@ -131,6 +155,9 @@ struct AnkiPackageImporter: DeckImporter {
         let modelNames = modern ? try modernNames(db: database) : try legacyNames(db: database)
         var headers = ["ankiModel", "tags"]
         modelFields.values.flatMap { $0 }.forEach { if !headers.contains($0) { headers.append($0) } }
+        guard headers.count <= ImportLimits.maximumColumns else {
+            throw DeckImportError.limitExceeded(.columns)
+        }
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(database, "SELECT mid, tags, flds FROM notes", -1, &statement, nil) == SQLITE_OK, let statement else { throw DeckImportError.malformedPackage }
         defer { sqlite3_finalize(statement) }
@@ -138,19 +165,24 @@ struct AnkiPackageImporter: DeckImporter {
         var stepResult = sqlite3_step(statement)
         while stepResult == SQLITE_ROW {
             let mid = sqlite3_column_int64(statement, 0)
-            let tags = string(statement, 1)
-            let fields = string(statement, 2).components(separatedBy: "\u{1f}")
+            let tags = try boundedString(statement, 1)
+            let fields = try fieldStrings(statement, 2)
             let names = modelFields[mid] ?? fields.indices.map { "Field \($0 + 1)" }
             var values = ["ankiModel": modelNames[mid] ?? String(mid), "tags": tags]
             var referencesMedia = false
             for (index, field) in fields.enumerated() {
+                guard field.utf8.count <= ImportLimits.maximumRawCellBytes else {
+                    throw DeckImportError.limitExceeded(.rawCell)
+                }
                 let name = index < names.count ? names[index] : "Field \(index + 1)"
                 if field.contains("[sound:") || field.range(of: #"<img\b"#, options: [.regularExpression, .caseInsensitive]) != nil { referencesMedia = true }
                 values[name] = KanjiDeckNormalizer.cleanText(field)
             }
             if referencesMedia { mediaCount += 1 }
             rows.append(.init(values: values))
-            if rows.count > 100_000 { throw DeckImportError.tooManyCards }
+            if rows.count > ImportLimits.maximumCards {
+                throw DeckImportError.limitExceeded(.cards)
+            }
             stepResult = sqlite3_step(statement)
         }
         guard stepResult == SQLITE_DONE else { throw DeckImportError.malformedPackage }
@@ -173,7 +205,14 @@ struct AnkiPackageImporter: DeckImporter {
         guard sqlite3_prepare_v2(db, "SELECT ntid, name FROM fields ORDER BY ntid, ord", -1, &statement, nil) == SQLITE_OK, let statement else { throw DeckImportError.malformedPackage }
         defer { sqlite3_finalize(statement) }
         var result: [Int64: [String]] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW { result[sqlite3_column_int64(statement, 0), default: []].append(string(statement, 1)) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let name = try boundedString(statement, 1)
+            let identifier = sqlite3_column_int64(statement, 0)
+            result[identifier, default: []].append(name)
+            guard result[identifier, default: []].count <= ImportLimits.maximumColumns else {
+                throw DeckImportError.limitExceeded(.columns)
+            }
+        }
         return result
     }
 
@@ -181,23 +220,54 @@ struct AnkiPackageImporter: DeckImporter {
 
     private func legacyFields(db: OpaquePointer) throws -> [Int64: [String]] {
         let models = try legacyModels(db: db)
-        return models.reduce(into: [:]) { result, pair in
-            guard let id = Int64(pair.key), let model = pair.value as? [String: Any], let fields = model["flds"] as? [[String: Any]] else { return }
-            result[id] = fields.sorted { ($0["ord"] as? Int ?? 0) < ($1["ord"] as? Int ?? 0) }.map { $0["name"] as? String ?? "Field" }
+        var result: [Int64: [String]] = [:]
+        for pair in models {
+            guard let id = Int64(pair.key),
+                  let model = pair.value as? [String: Any],
+                  let fields = model["flds"] as? [[String: Any]]
+            else { continue }
+            guard fields.count <= ImportLimits.maximumColumns else {
+                throw DeckImportError.limitExceeded(.columns)
+            }
+            let names = fields
+                .sorted { ($0["ord"] as? Int ?? 0) < ($1["ord"] as? Int ?? 0) }
+                .map { $0["name"] as? String ?? "Field" }
+            guard !names.contains(where: { $0.utf8.count > ImportLimits.maximumRawCellBytes }) else {
+                throw DeckImportError.limitExceeded(.rawCell)
+            }
+            result[id] = names
         }
+        return result
     }
 
     private func legacyNames(db: OpaquePointer) throws -> [Int64: String] {
-        try legacyModels(db: db).reduce(into: [:]) { result, pair in
-            if let id = Int64(pair.key), let model = pair.value as? [String: Any] { result[id] = model["name"] as? String ?? pair.key }
+        let models = try legacyModels(db: db)
+        var result: [Int64: String] = [:]
+        for pair in models {
+            guard let id = Int64(pair.key), let model = pair.value as? [String: Any] else {
+                continue
+            }
+            let name = model["name"] as? String ?? pair.key
+            guard name.utf8.count <= ImportLimits.maximumRawCellBytes else {
+                throw DeckImportError.limitExceeded(.rawCell)
+            }
+            result[id] = name
         }
+        return result
     }
 
     private func legacyModels(db: OpaquePointer) throws -> [String: Any] {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, "SELECT models FROM col LIMIT 1", -1, &statement, nil) == SQLITE_OK, let statement, sqlite3_step(statement) == SQLITE_ROW else { throw DeckImportError.malformedPackage }
         defer { sqlite3_finalize(statement) }
-        let data = Data(string(statement, 0).utf8)
+        let byteCount = Int(sqlite3_column_bytes(statement, 0))
+        guard byteCount <= ImportLimits.maximumLegacyModelJSONBytes else {
+            throw DeckImportError.limitExceeded(.legacyModelJSON)
+        }
+        guard let bytes = sqlite3_column_blob(statement, 0) else {
+            throw DeckImportError.malformedPackage
+        }
+        let data = Data(bytes: bytes, count: byteCount)
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
@@ -206,13 +276,60 @@ struct AnkiPackageImporter: DeckImporter {
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw DeckImportError.malformedPackage }
         defer { sqlite3_finalize(statement) }
         var result: [Int64: String] = [:]
-        while sqlite3_step(statement) == SQLITE_ROW { result[sqlite3_column_int64(statement, 0)] = string(statement, 1) }
+        while sqlite3_step(statement) == SQLITE_ROW {
+            let name = try boundedString(statement, 1)
+            result[sqlite3_column_int64(statement, 0)] = name
+        }
         return result
     }
 
-    private func string(_ statement: OpaquePointer, _ index: Int32) -> String {
-        guard let text = sqlite3_column_text(statement, index) else { return "" }
-        return String(cString: text)
+    private func boundedString(_ statement: OpaquePointer, _ index: Int32) throws -> String {
+        let byteCount = Int(sqlite3_column_bytes(statement, index))
+        guard byteCount <= ImportLimits.maximumRawCellBytes else {
+            throw DeckImportError.limitExceeded(.rawCell)
+        }
+        guard byteCount > 0 else { return "" }
+        guard let bytes = sqlite3_column_blob(statement, index) else {
+            throw DeckImportError.malformedPackage
+        }
+        let buffer = UnsafeRawBufferPointer(start: bytes, count: byteCount)
+        guard !buffer.contains(0),
+              let value = String(bytes: buffer, encoding: .utf8)
+        else { throw DeckImportError.malformedPackage }
+        return value
+    }
+
+    private func fieldStrings(_ statement: OpaquePointer, _ index: Int32) throws -> [String] {
+        let byteCount = Int(sqlite3_column_bytes(statement, index))
+        let maximumPackedBytes =
+            ImportLimits.maximumRawCellBytes * ImportLimits.maximumColumns
+            + ImportLimits.maximumColumns - 1
+        guard byteCount <= maximumPackedBytes else {
+            throw DeckImportError.limitExceeded(.rawCell)
+        }
+        guard byteCount > 0 else { return [""] }
+        guard let bytes = sqlite3_column_blob(statement, index) else {
+            throw DeckImportError.malformedPackage
+        }
+        let buffer = UnsafeRawBufferPointer(start: bytes, count: byteCount)
+        var fields: [String] = []
+        fields.reserveCapacity(8)
+        var start = 0
+        for end in 0...byteCount where end == byteCount || buffer[end] == 0x1F {
+            guard fields.count < ImportLimits.maximumColumns else {
+                throw DeckImportError.limitExceeded(.columns)
+            }
+            let fieldBytes = buffer[start..<end]
+            guard fieldBytes.count <= ImportLimits.maximumRawCellBytes else {
+                throw DeckImportError.limitExceeded(.rawCell)
+            }
+            guard !fieldBytes.contains(0),
+                  let field = String(bytes: fieldBytes, encoding: .utf8)
+            else { throw DeckImportError.malformedPackage }
+            fields.append(field)
+            start = end + 1
+        }
+        return fields
     }
 }
 

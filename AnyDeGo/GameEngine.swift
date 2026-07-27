@@ -74,6 +74,16 @@ struct AnswerEvaluation: Equatable, Sendable {
     let almost: Bool
 }
 
+struct GameRoundToken: Equatable, Sendable {
+    let cardID: CardSnapshot.ID
+    fileprivate let attemptID: UUID
+}
+
+struct PreparedAnswers: Equatable, Sendable {
+    let normalized: [String]
+    let compact: [String]
+}
+
 enum AnswerMatcher {
     static func normalize(_ value: String) -> String {
         let folded = value.precomposedStringWithCompatibilityMapping
@@ -88,30 +98,76 @@ enum AnswerMatcher {
         })
     }
 
+    static func prepare(_ accepted: String) -> PreparedAnswers {
+        var seen = Set<String>()
+        let normalized = accepted.split(separator: ";").compactMap { raw -> String? in
+            let answer = normalize(String(raw))
+            return !answer.isEmpty && seen.insert(answer).inserted ? answer : nil
+        }
+        return PreparedAnswers(
+            normalized: normalized,
+            compact: normalized.map { $0.replacingOccurrences(of: " ", with: "") }
+        )
+    }
+
     static func evaluate(guess: String, accepted: String) -> AnswerEvaluation {
+        evaluate(guess: guess, prepared: prepare(accepted))
+    }
+
+    static func evaluate(guess: String, prepared: PreparedAnswers) -> AnswerEvaluation {
         let normalizedGuess = normalize(guess)
-        let answers = accepted.split(separator: ";").map { normalize(String($0)) }.filter { !$0.isEmpty }
-        if answers.contains(normalizedGuess) { return .init(correct: true, almost: false) }
-        let near = answers.contains { candidate in
-            let left = normalizedGuess.replacingOccurrences(of: " ", with: "")
-            let right = candidate.replacingOccurrences(of: " ", with: "")
+        if prepared.normalized.contains(normalizedGuess) {
+            return .init(correct: true, almost: false)
+        }
+        let compactGuess = normalizedGuess.replacingOccurrences(of: " ", with: "")
+        let near = prepared.compact.contains { candidate in
+            let left = compactGuess
+            let right = candidate
             guard min(left.count, right.count) >= 4, abs(left.count - right.count) <= 2 else { return false }
-            return editDistance(left, right) <= (max(left.count, right.count) >= 8 ? 2 : 1)
+            // Long imported answers can still be compared exactly, but a typo hint
+            // is not worth allocating two very large grapheme arrays on submission.
+            guard max(left.count, right.count) <= 512 else { return false }
+            let threshold = max(left.count, right.count) >= 8 ? 2 : 1
+            return boundedEditDistance(left, right, limit: threshold) <= threshold
         }
         return .init(correct: false, almost: near)
     }
 
-    private static func editDistance(_ left: String, _ right: String) -> Int {
-        let a = Array(left), b = Array(right)
-        var previous = Array(0...b.count)
-        for (i, ca) in a.enumerated() {
-            var current = [i + 1] + Array(repeating: 0, count: b.count)
-            for (j, cb) in b.enumerated() {
-                current[j + 1] = min(current[j] + 1, previous[j + 1] + 1, previous[j] + (ca == cb ? 0 : 1))
+    private static func boundedEditDistance(_ left: String, _ right: String, limit: Int) -> Int {
+        let a = Array(left)
+        let b = Array(right)
+        guard abs(a.count - b.count) <= limit else { return limit + 1 }
+        guard !a.isEmpty else { return min(b.count, limit + 1) }
+        guard !b.isEmpty else { return min(a.count, limit + 1) }
+
+        let sentinel = limit + 1
+        var previous = [Int](repeating: sentinel, count: b.count + 1)
+        var current = [Int](repeating: sentinel, count: b.count + 1)
+        for index in 0...min(b.count, limit) { previous[index] = index }
+
+        for (leftIndex, leftCharacter) in a.enumerated() {
+            let row = leftIndex + 1
+            let lower = max(1, row - limit)
+            let upper = min(b.count, row + limit)
+            current[0] = row <= limit ? row : sentinel
+            if lower > 1 { current[lower - 1] = sentinel }
+
+            var rowMinimum = sentinel
+            if lower <= upper {
+                for column in lower...upper {
+                    current[column] = min(
+                        current[column - 1] + 1,
+                        previous[column] + 1,
+                        previous[column - 1] + (leftCharacter == b[column - 1] ? 0 : 1)
+                    )
+                    rowMinimum = min(rowMinimum, current[column])
+                }
             }
-            previous = current
+            if upper < b.count { current[upper + 1] = sentinel }
+            guard rowMinimum <= limit else { return sentinel }
+            swap(&previous, &current)
         }
-        return previous[b.count]
+        return min(previous[b.count], sentinel)
     }
 }
 
@@ -131,6 +187,16 @@ enum GameBuilder {
         return try makeRounds(cards: cards, configuration: configuration, using: &random)
     }
 
+    static func makeRoundsAsync(
+        cards: [CardSnapshot],
+        configuration: GameConfiguration
+    ) async throws -> [CardSnapshot] {
+        try await Task.detached(priority: .userInitiated) {
+            try Task.checkCancellation()
+            return try makeRounds(cards: cards, configuration: configuration)
+        }.value
+    }
+
     static func makeRounds<R: RandomNumberGenerator>(
         cards: [CardSnapshot],
         configuration: GameConfiguration,
@@ -138,8 +204,11 @@ enum GameBuilder {
     ) throws -> [CardSnapshot] {
         let levels = configuration.levels.sorted()
         guard !levels.isEmpty else { throw GameBuildError.noLevels }
+        try Task.checkCancellation()
+        let unique = uniqueCards(cards)
+        let buckets = Dictionary(grouping: unique, by: \.difficulty)
         if configuration.questionLayout == .custom {
-            let eligible = uniqueCards(cards.filter { levels.contains($0.difficulty) }).shuffled(using: &random)
+            let eligible = unique.filter { levels.contains($0.difficulty) }.shuffled(using: &random)
             guard eligible.count >= configuration.customQuestionCount else {
                 throw GameBuildError.notEnoughCards(required: configuration.customQuestionCount, available: eligible.count)
             }
@@ -156,13 +225,14 @@ enum GameBuilder {
         }
         var rounds: [CardSnapshot] = []
         for (index, level) in levels.enumerated() {
+            try Task.checkCancellation()
             let target = index < distribution.count ? distribution[index] : 0
-            let pool = uniqueCards(cards.filter { $0.difficulty == level })
+            let pool = buckets[level] ?? []
             guard !pool.isEmpty || target == 0 else { continue }
             rounds.append(contentsOf: cycled(pool, count: target, using: &random))
         }
         if rounds.count < total {
-            let eligible = uniqueCards(cards.filter { levels.contains($0.difficulty) })
+            let eligible = unique.filter { levels.contains($0.difficulty) }
             guard !eligible.isEmpty else { throw GameBuildError.notEnoughCards(required: total, available: 0) }
             rounds.append(contentsOf: cycled(eligible, count: total - rounds.count, avoiding: rounds.last?.id, using: &random))
         }
@@ -202,6 +272,7 @@ protocol GameTimerToken: AnyObject {
 
 @MainActor
 protocol GameClock: AnyObject {
+    var now: TimeInterval { get }
     func scheduleRepeating(every interval: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> any GameTimerToken
 }
 
@@ -219,6 +290,8 @@ private final class FoundationGameTimerToken: GameTimerToken {
 
 @MainActor
 final class FoundationGameClock: GameClock {
+    var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
     func scheduleRepeating(every interval: TimeInterval, action: @escaping @MainActor @Sendable () -> Void) -> any GameTimerToken {
         let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { _ in
             Task { @MainActor in action() }
@@ -244,7 +317,11 @@ final class GameSessionController {
     private var skippedLevels = Set<Int>()
     private let clock: any GameClock
     private let replacementSelector: @MainActor ([CardSnapshot]) -> CardSnapshot?
+    private let preparedAnswers: [UUID: PreparedAnswers]
     private var timer: (any GameTimerToken)?
+    private var deadline: TimeInterval?
+    private var remainingTime: TimeInterval
+    private var attemptID = UUID()
 
     init(
         rounds: [CardSnapshot],
@@ -256,11 +333,19 @@ final class GameSessionController {
         self.configuration = configuration
         self.clock = clock
         self.replacementSelector = replacementSelector
+        self.preparedAnswers = Dictionary(
+            rounds.map { ($0.id, AnswerMatcher.prepare($0.answer)) },
+            uniquingKeysWith: { first, _ in first }
+        )
         self.lives = configuration.lives
         self.secondsLeft = configuration.secondsPerQuestion
+        self.remainingTime = TimeInterval(configuration.secondsPerQuestion)
     }
 
     var currentCard: CardSnapshot? { isFinished || index >= rounds.count ? nil : rounds[index] }
+    var currentRoundToken: GameRoundToken? {
+        currentCard.map { GameRoundToken(cardID: $0.id, attemptID: attemptID) }
+    }
     var progress: Double { rounds.isEmpty ? 0 : Double(index) / Double(rounds.count) }
     var canSkip: Bool {
         guard let level = currentCard?.difficulty else { return false }
@@ -271,10 +356,37 @@ final class GameSessionController {
         }
     }
 
-    func start() { restartTimer() }
+    func start() {
+        isPaused = false
+        restartTimer()
+    }
+
     func submit(_ guess: String) -> AnswerEvaluation {
-        guard let card = currentCard else { return .init(correct: false, almost: false) }
-        let evaluation = AnswerMatcher.evaluate(guess: guess, accepted: card.answer)
+        submit(guess, for: currentRoundToken)
+    }
+
+    func submit(_ guess: String, for expectedCardID: UUID?) -> AnswerEvaluation {
+        guard currentCard?.id == expectedCardID else {
+            return .init(correct: false, almost: false)
+        }
+        return submit(guess, for: currentRoundToken)
+    }
+
+    func submit(_ guess: String, for expectedRound: GameRoundToken?) -> AnswerEvaluation {
+        guard !isPaused,
+              pendingRetry == nil,
+              let card = currentCard,
+              expectedRound == currentRoundToken
+        else { return .init(correct: false, almost: false) }
+        if let deadline, clock.now >= deadline {
+            resolve(card: card, guess: "", status: .timedOut, almost: false)
+            return .init(correct: false, almost: false)
+        }
+
+        let signpost = GameplaySignposts.begin("AnswerEvaluation")
+        let prepared = preparedAnswers[card.id] ?? AnswerMatcher.prepare(card.answer)
+        let evaluation = AnswerMatcher.evaluate(guess: guess, prepared: prepared)
+        GameplaySignposts.end("AnswerEvaluation", signpost)
         if evaluation.correct {
             resolve(card: card, guess: guess, status: .correct, almost: false)
         } else if configuration.wrongAnswerPenalty {
@@ -287,12 +399,22 @@ final class GameSessionController {
     }
 
     func skip() {
-        guard canSkip, let card = currentCard else { return }
+        guard !isPaused, pendingRetry == nil, canSkip, let card = currentCard else { return }
         if configuration.skipPolicy == .oncePerLevel { skippedLevels.insert(card.difficulty) }
         resolve(card: card, guess: "", status: .skipped, almost: false)
     }
 
-    func pause() { timer?.cancel(); timer = nil; isPaused = true }
+    func pause() {
+        if let deadline {
+            remainingTime = max(0, deadline - clock.now)
+            secondsLeft = max(0, Int(ceil(remainingTime)))
+        }
+        deadline = nil
+        timer?.cancel()
+        timer = nil
+        isPaused = true
+    }
+
     func resume() { guard !isFinished, pendingRetry == nil else { return }; isPaused = false; restartTimer(resetSeconds: false) }
 
     func continueAfterMiss() {
@@ -302,25 +424,34 @@ final class GameSessionController {
             $0.difficulty == retry.level && $0.id != retry.card.id && seen.insert($0.id).inserted
         }
         if let replacement = replacementSelector(alternatives) { rounds[index] = replacement }
+        attemptID = UUID()
         pendingRetry = nil; isPaused = false; restartTimer()
     }
 
     private func restartTimer(resetSeconds: Bool = true) {
         timer?.cancel()
-        if resetSeconds { secondsLeft = configuration.secondsPerQuestion }
+        if resetSeconds {
+            remainingTime = TimeInterval(configuration.secondsPerQuestion)
+            secondsLeft = configuration.secondsPerQuestion
+        }
+        deadline = clock.now + remainingTime
         timer = clock.scheduleRepeating(every: 1) { [weak self] in
             self?.tick()
         }
     }
 
     private func tick() {
-        guard !isPaused, let card = currentCard else { return }
-        secondsLeft -= 1
-        if secondsLeft <= 0 { resolve(card: card, guess: "", status: .timedOut, almost: false) }
+        guard !isPaused, pendingRetry == nil, let card = currentCard, let deadline else { return }
+        remainingTime = max(0, deadline - clock.now)
+        secondsLeft = max(0, Int(ceil(remainingTime)))
+        if remainingTime <= 0 {
+            resolve(card: card, guess: "", status: .timedOut, almost: false)
+        }
     }
 
     private func resolve(card: CardSnapshot, guess: String, status: RoundStatus, almost: Bool) {
-        timer?.cancel(); timer = nil
+        guard !isFinished, pendingRetry == nil, currentCard?.id == card.id else { return }
+        timer?.cancel(); timer = nil; deadline = nil
         if status == .correct { score += 1 }
         if status == .wrong || status == .timedOut { lives -= 1 }
         let result = RoundResult(card: card, guess: guess, status: status, level: card.difficulty, almost: almost)
@@ -332,6 +463,11 @@ final class GameSessionController {
             return
         }
         index += 1
-        if index >= rounds.count || lives <= 0 { isFinished = true } else { restartTimer() }
+        if index >= rounds.count || lives <= 0 {
+            isFinished = true
+        } else {
+            attemptID = UUID()
+            restartTimer()
+        }
     }
 }

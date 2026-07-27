@@ -116,11 +116,18 @@ struct ImportFlowView: View {
         }
     }
     private func save(_ value: ImportPreview, replaceExisting: Bool) {
-        let cards = ImportNormalization.cards(from: value, mapping: mapping)
-        guard !cards.isEmpty, let fileURL else { error = "No usable cards found."; return }
-        let baseName = name.isEmpty ? fileURL.deletingPathExtension().lastPathComponent : name
-        let finalName = replacingName != nil && !replaceExisting ? "\(baseName) Copy" : baseName
-        onSave(.init(name: finalName, filename: fileURL.lastPathComponent, source: source(for: fileURL), cards: cards, replaceExisting: replaceExisting))
+        do {
+            let cards = try ImportNormalization.validatedCards(from: value, mapping: mapping)
+            guard !cards.isEmpty, let fileURL else {
+                error = "No usable cards found."
+                return
+            }
+            let baseName = name.isEmpty ? fileURL.deletingPathExtension().lastPathComponent : name
+            let finalName = replacingName != nil && !replaceExisting ? "\(baseName) Copy" : baseName
+            onSave(.init(name: finalName, filename: fileURL.lastPathComponent, source: source(for: fileURL), cards: cards, replaceExisting: replaceExisting))
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
     private func reloadSheet(_ index: Int) { if let fileURL { load(fileURL, worksheet: index) } }
     private func removeDuplicates() {

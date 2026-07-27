@@ -10,6 +10,8 @@ struct GameSetupView: View {
     @State private var layout = QuestionLayout.seven
     @State private var customCount = 10
     @State private var error = ""
+    @State private var isPreparing = false
+    @State private var preparationTask: Task<Void, Never>?
     @AppStorage("lives") private var lives = 3
     @AppStorage("seconds") private var seconds = 15
     @AppStorage("wrongAnswerPenalty") private var wrongAnswerPenalty = false
@@ -57,20 +59,152 @@ struct GameSetupView: View {
                     }
                 }
                 if !error.isEmpty { Text(error).foregroundStyle(.red) }
+                if isPreparing {
+                    HStack {
+                        ProgressView()
+                        Text(String(localized: "Preparing battle…", table: "AppStrings"))
+                        Spacer()
+                        Button("Cancel") {
+                            preparationTask?.cancel()
+                            isPreparing = false
+                        }
+                    }
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
                 Button("Start Game") { start() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(levels.isEmpty || availableCount == 0 || (layout == .custom && customCount > availableCount))
+                    .frame(maxWidth: .infinity)
+                    .disabled(
+                        isPreparing || levels.isEmpty || availableCount == 0
+                            || (layout == .custom && customCount > availableCount)
+                    )
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .background(.bar)
             }
             .navigationTitle(deck.name)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
         }
+        .task {
+            await BattleScene.preloadResources()
+            AudioController.shared.prepare()
+        }
+        .onDisappear { preparationTask?.cancel() }
     }
 
     private var availableCount: Int { deck.cards.filter { levels.contains($0.difficulty) }.count }
     private func start() {
         let configuration = GameConfiguration(levels: levels, questionLayout: layout, customQuestionCount: customCount, secondsPerQuestion: seconds, lives: lives, wrongAnswerPenalty: wrongAnswerPenalty, skipPolicy: SkipPolicy(rawValue: skipPolicy) ?? .oncePerLevel, promptGrowthEnabled: promptGrowth)
-        do { onStart(configuration, try GameBuilder.makeRounds(cards: deck.snapshots, configuration: configuration)) }
-        catch { self.error = error.localizedDescription }
+        isPreparing = true
+        error = ""
+        preparationTask?.cancel()
+        preparationTask = Task { @MainActor in
+            let signpost = GameplaySignposts.begin("GamePreparation")
+            defer { GameplaySignposts.end("GamePreparation", signpost) }
+            do {
+                await Task.yield()
+                try Task.checkCancellation()
+                let snapshots = deck.snapshots
+                let rounds = try await GameBuilder.makeRoundsAsync(
+                    cards: snapshots,
+                    configuration: configuration
+                )
+                try Task.checkCancellation()
+                isPreparing = false
+                onStart(configuration, rounds)
+            } catch is CancellationError {
+                isPreparing = false
+            } catch {
+                isPreparing = false
+                self.error = error.localizedDescription
+            }
+        }
+    }
+}
+
+private struct GameHUDView: View {
+    @Bindable var session: GameSessionController
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                Label("\(session.score)", systemImage: "star.fill")
+                Spacer()
+                progressBar
+                Spacer()
+                statusLabels
+            }
+            VStack(spacing: 8) {
+                HStack {
+                    Label("\(session.score)", systemImage: "star.fill")
+                    Spacer()
+                    statusLabels
+                }
+                progressBar
+            }
+        }
+        .font(.headline.monospacedDigit())
+        .padding()
+        .background(.black.opacity(0.65), in: .rect(cornerRadius: 14))
+        .onChange(of: session.secondsLeft) { _, seconds in
+            if seconds == 5 { AudioController.shared.play(.warning) }
+        }
+    }
+
+    private var progressBar: some View {
+        ProgressView(value: Double(session.index), total: Double(max(session.rounds.count, 1)))
+            .tint(.orange)
+            .frame(maxWidth: 420)
+            .accessibilityLabel("Game progress")
+            .accessibilityValue("\(session.index) of \(session.rounds.count)")
+    }
+
+    private var statusLabels: some View {
+        HStack {
+            Label("\(session.lives)", systemImage: "person.fill")
+                .accessibilityLabel("Lives: \(session.lives)")
+            Label("\(session.secondsLeft)", systemImage: "timer")
+                .foregroundStyle(session.secondsLeft <= 5 ? .red : .white)
+                .accessibilityLabel("Time remaining: \(session.secondsLeft) seconds")
+        }
+    }
+}
+
+private struct GamePromptView: View {
+    @Bindable var session: GameSessionController
+    let card: CardSnapshot
+    let systemReduceMotion: Bool
+    let animationIntensity: String
+    @ScaledMetric(relativeTo: .largeTitle) private var promptFontSize = 64
+
+    var body: some View {
+        let elapsed = 1 - Double(session.secondsLeft)
+            / Double(max(session.configuration.secondsPerQuestion, 1))
+        let scale = session.configuration.promptGrowthEnabled
+            && !systemReduceMotion
+            && animationIntensity == "normal"
+            ? 1 + elapsed * 0.35
+            : 1
+        VStack(spacing: 8) {
+            Text("LEVEL \(card.difficulty)")
+                .font(.caption.bold())
+                .tracking(3)
+            Text(card.prompt)
+                .font(.system(size: promptFontSize, weight: .black, design: .rounded))
+                .lineLimit(3)
+                .minimumScaleFactor(0.35)
+                .multilineTextAlignment(.center)
+                .scaleEffect(scale)
+                .shadow(color: .black, radius: 5, y: 3)
+                .animation(
+                    animationIntensity == "off" ? nil : .linear(duration: 1),
+                    value: session.secondsLeft
+                )
+        }
+        .foregroundStyle(.white)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Prompt: \(card.prompt)")
     }
 }
 
@@ -85,8 +219,11 @@ struct GameView: View {
     @State private var answer = ""
     @State private var resumeCountdown = 0
     @State private var resumeTask: Task<Void, Never>?
+    @State private var automatedSoakTask: Task<Void, Never>?
+    @State private var automatedSoakComplete = false
+    @State private var soakBaselineBytes: UInt64 = 0
+    @State private var soakPeakBytes: UInt64 = 0
     @FocusState private var answerFocused: Bool
-    @ScaledMetric(relativeTo: .largeTitle) private var promptFontSize = 64
     @AppStorage("animationIntensity") private var animationIntensity = "normal"
 
     init(launch: GameLaunch, onExit: @escaping () -> Void, onChangeSetup: @escaping () -> Void) {
@@ -101,12 +238,19 @@ struct GameView: View {
 
     var body: some View {
         ZStack {
-            SpriteView(scene: scene).ignoresSafeArea()
+            BattleSceneView(scene: scene).ignoresSafeArea()
             LinearGradient(colors: [.black.opacity(0.05), .black.opacity(0.55)], startPoint: .top, endPoint: .bottom).ignoresSafeArea()
             VStack(spacing: 18) {
                 hud
                 Spacer()
-                if let card = session.currentCard { prompt(card) }
+                if let card = session.currentCard {
+                    GamePromptView(
+                        session: session,
+                        card: card,
+                        systemReduceMotion: systemReduceMotion,
+                        animationIntensity: animationIntensity
+                    )
+                }
                 Spacer()
                 answerArea
             }.padding()
@@ -124,19 +268,37 @@ struct GameView: View {
             if resumeCountdown > 0 {
                 Color.black.opacity(0.65).ignoresSafeArea(); Text("\(resumeCountdown)").font(.system(size: 110, weight: .black, design: .rounded)).foregroundStyle(.white)
             }
+            if ProcessInfo.processInfo.arguments.contains("--performance-testing") {
+                PerformanceMetricsView(scene: scene)
+            }
+            if automatedSoakComplete {
+                let peakMiB = Double(soakPeakBytes) / 1_048_576
+                let growthMiB = Double(soakPeakBytes - min(soakPeakBytes, soakBaselineBytes))
+                    / 1_048_576
+                Text(
+                    verbatim: String(
+                        format: "soak-complete;peakMB=%.2f;growthMB=%.2f",
+                        peakMiB,
+                        growthMiB
+                    )
+                )
+                .font(.caption.monospaced())
+                .padding(4)
+                .background(.black.opacity(0.8))
+                .accessibilityIdentifier("soak-complete")
+            }
         }
         .preferredColorScheme(.dark)
         .onAppear {
             updateAnimationMode(); scene.setStage(stageIndex)
+            scene.resetFrameMetrics()
             AudioController.shared.startMusic(stage: stageIndex); AudioController.shared.play(.appear); session.start(); answerFocused = true
+            startAutomatedSoakIfNeeded()
         }
         .onChange(of: session.index) { _, _ in
             let changedStage = scene.setStage(stageIndex)
             AudioController.shared.play(changedStage ? .appear : .charge)
             AudioController.shared.startMusic(stage: stageIndex); answer = ""; answerFocused = true
-        }
-        .onChange(of: session.secondsLeft) { _, seconds in
-            if seconds == 5 { AudioController.shared.play(.warning) }
         }
         .onChange(of: session.pendingRetry?.id) { _, _ in
             if session.pendingRetry?.status == .timedOut { AudioController.shared.play(.timeout) }
@@ -144,51 +306,18 @@ struct GameView: View {
         .onChange(of: systemReduceMotion) { _, _ in updateAnimationMode() }
         .onChange(of: animationIntensity) { _, _ in updateAnimationMode() }
         .onChange(of: scenePhase) { _, phase in handleScenePhase(phase) }
-        .onDisappear { resumeTask?.cancel(); AudioController.shared.stopMusic(); session.pause() }
+        .onDisappear {
+            resumeTask?.cancel()
+            if !ProcessInfo.processInfo.arguments.contains("--automated-soak") {
+                automatedSoakTask?.cancel()
+            }
+            AudioController.shared.stopMusic()
+            session.pause()
+        }
     }
 
     private var hud: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack {
-                Label("\(session.score)", systemImage: "star.fill")
-                Spacer()
-                progressBar
-                Spacer()
-                statusLabels
-            }
-            VStack(spacing: 8) {
-                HStack { Label("\(session.score)", systemImage: "star.fill"); Spacer(); statusLabels }
-                progressBar
-            }
-        }
-        .font(.headline.monospacedDigit()).padding().background(.black.opacity(0.65), in: .rect(cornerRadius: 14))
-    }
-
-    private var progressBar: some View {
-        ProgressView(value: Double(session.index), total: Double(max(session.rounds.count, 1)))
-            .tint(.orange)
-            .frame(maxWidth: 420)
-            .accessibilityLabel("Game progress")
-            .accessibilityValue("\(session.index) of \(session.rounds.count)")
-    }
-
-    private var statusLabels: some View {
-        HStack {
-            Label("\(session.lives)", systemImage: "person.fill").accessibilityLabel("Lives: \(session.lives)")
-            Label("\(session.secondsLeft)", systemImage: "timer")
-                .foregroundStyle(session.secondsLeft <= 5 ? .red : .white)
-                .accessibilityLabel("Time remaining: \(session.secondsLeft) seconds")
-        }
-    }
-
-    private func prompt(_ card: CardSnapshot) -> some View {
-        let elapsed = 1 - Double(session.secondsLeft) / Double(max(launch.configuration.secondsPerQuestion, 1))
-        let scale = launch.configuration.promptGrowthEnabled && !systemReduceMotion && animationIntensity == "normal" ? 1 + elapsed * 0.35 : 1
-        return VStack(spacing: 8) {
-            Text("LEVEL \(card.difficulty)").font(.caption.bold()).tracking(3)
-            Text(card.prompt).font(.system(size: promptFontSize, weight: .black, design: .rounded)).lineLimit(3).minimumScaleFactor(0.35).multilineTextAlignment(.center).scaleEffect(scale)
-                .shadow(color: .black, radius: 5, y: 3).animation(animationIntensity == "off" ? nil : .linear(duration: 1), value: session.secondsLeft)
-        }.foregroundStyle(.white).accessibilityElement(children: .combine).accessibilityLabel("Prompt: \(card.prompt)")
+        GameHUDView(session: session)
     }
 
     private var answerArea: some View {
@@ -221,8 +350,8 @@ struct GameView: View {
 
     private func submit() {
         let guess = answer.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !guess.isEmpty else { skip(); return }
-        let evaluation = session.submit(guess)
+        guard !guess.isEmpty, let roundToken = session.currentRoundToken else { return }
+        let evaluation = session.submit(guess, for: roundToken)
         if evaluation.correct {
             let final = session.isFinished
             scene.impact(final: final)
@@ -287,6 +416,81 @@ struct GameView: View {
         AudioController.shared.startMusic(stage: stageIndex)
         session.start()
         answerFocused = true
+    }
+
+    private func startAutomatedSoakIfNeeded() {
+        guard ProcessInfo.processInfo.arguments.contains("--automated-soak"),
+              automatedSoakTask == nil
+        else { return }
+        soakBaselineBytes = ProcessMemory.physicalFootprintBytes()
+        soakPeakBytes = soakBaselineBytes
+        automatedSoakTask = Task { @MainActor in
+            for replayIndex in 0..<4 {
+                while !session.isFinished {
+                    do { try await Task.sleep(for: .milliseconds(50)) }
+                    catch { return }
+                    guard scenePhase == .active,
+                          resumeCountdown == 0,
+                          session.pendingRetry == nil,
+                          let card = session.currentCard,
+                          let token = session.currentRoundToken
+                    else { continue }
+                    let evaluation = session.submit(card.answer, for: token)
+                    guard evaluation.correct else { continue }
+                    let final = session.isFinished
+                    scene.impact(final: final)
+                    AudioController.shared.play(final ? .finalExplosion : .correct)
+                    soakPeakBytes = max(
+                        soakPeakBytes,
+                        ProcessMemory.physicalFootprintBytes()
+                    )
+                }
+                guard replayIndex < 3 else { break }
+                do { try await Task.sleep(for: .milliseconds(350)) }
+                catch { return }
+                replay()
+            }
+            automatedSoakComplete = true
+        }
+    }
+}
+
+private struct PerformanceMetricsView: View {
+    let scene: BattleScene
+    @State private var baselineBytes: UInt64 = 0
+    @State private var peakBytes: UInt64 = 0
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let metrics = scene.frameMetrics
+            let peakMiB = Double(peakBytes) / 1_048_576
+            let growthMiB = Double(peakBytes - min(peakBytes, baselineBytes)) / 1_048_576
+            Text(
+                String(
+                    format: "fps=%.2f;p95=%.4f;hitches=%d;frames=%d;memoryMB=%.2f;growthMB=%.2f",
+                    metrics.averageFramesPerSecond,
+                    metrics.percentile95FrameDuration,
+                    metrics.hitchCount,
+                    metrics.frameCount,
+                    peakMiB,
+                    growthMiB
+                )
+            )
+            .font(.caption.monospaced())
+            .padding(4)
+            .background(.black.opacity(0.7))
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .accessibilityIdentifier("performance-metrics")
+        }
+        .task {
+            baselineBytes = ProcessMemory.physicalFootprintBytes()
+            peakBytes = baselineBytes
+            while !Task.isCancelled {
+                peakBytes = max(peakBytes, ProcessMemory.physicalFootprintBytes())
+                do { try await Task.sleep(for: .seconds(1)) }
+                catch { return }
+            }
+        }
     }
 }
 
