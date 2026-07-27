@@ -1,0 +1,106 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "A cell exceeds the 64 KiB import limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "セルが64 KiBの読み込み上限を超えています。"
+          }
+        }
+      }
+    },
+    "An answer exceeds the 16 KiB import limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "答えが16 KiBの読み込み上限を超えています。"
+          }
+        }
+      }
+    },
+    "An Anki collection exceeds the 512 MiB expansion limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Ankiコレクションが512 MiBの展開上限を超えています。"
+          }
+        }
+      }
+    },
+    "A definition exceeds the 64 KiB import limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "説明が64 KiBの読み込み上限を超えています。"
+          }
+        }
+      }
+    },
+    "A deck may contain at most 100,000 cards." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "1つのデッキは最大100,000枚です。"
+          }
+        }
+      }
+    },
+    "A file may contain at most 256 columns." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "ファイルに含められる列は最大256列です。"
+          }
+        }
+      }
+    },
+    "A legacy Anki model exceeds the 8 MiB metadata limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "従来形式のAnkiモデルが8 MiBのメタデータ上限を超えています。"
+          }
+        }
+      }
+    },
+    "A prompt exceeds the 16 KiB import limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "問題が16 KiBの読み込み上限を超えています。"
+          }
+        }
+      }
+    },
+    "An answer may contain at most 128 alternatives." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "答えの候補は最大128個です。"
+          }
+        }
+      }
+    },
+    "The selected file exceeds the 512 MiB import limit." : {
+      "localizations" : {
+        "ja" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "選択したファイルが512 MiBの読み込み上限を超えています。"
+          }
+        }
+      }
+    }
+  },
+  "version" : "1.0"
+}

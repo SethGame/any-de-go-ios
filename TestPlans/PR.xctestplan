@@ -1,0 +1,42 @@
+{
+  "configurations" : [
+    {
+      "id" : "EC7F70A7-9C09-4F54-B95B-B272D76D2A98",
+      "name" : "PR",
+      "options" : {
+
+      }
+    }
+  ],
+  "defaultOptions" : {
+    "targetForVariableExpansion" : {
+      "containerPath" : "container:AnyDeGo.xcodeproj",
+      "identifier" : "A50000000000000000000001",
+      "name" : "AnyDeGo"
+    }
+  },
+  "testTargets" : [
+    {
+      "skippedTests" : [
+        "StressTests"
+      ],
+      "target" : {
+        "containerPath" : "container:AnyDeGo.xcodeproj",
+        "identifier" : "A50000000000000000000002",
+        "name" : "AnyDeGoTests"
+      }
+    },
+    {
+      "skippedTests" : [
+        "GameplaySoakUITests",
+        "PerformanceUITests"
+      ],
+      "target" : {
+        "containerPath" : "container:AnyDeGo.xcodeproj",
+        "identifier" : "A50000000000000000000003",
+        "name" : "AnyDeGoUITests"
+      }
+    }
+  ],
+  "version" : 1
+}
