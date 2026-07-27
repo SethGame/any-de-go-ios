@@ -38,7 +38,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO | xcbeautify
       - name: Upload stress results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: stress-and-soak
           path: Artifacts
@@ -85,7 +85,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO | xcbeautify
       - name: Upload sanitizer results
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: sanitizer-${{ matrix.sanitizer }}
           path: Artifacts
@@ -170,7 +170,7 @@ jobs:
             --output "Artifacts/Gameplay-${BUILD}-${DEVICE// /-}.trace"
       - name: Upload performance metrics, traces, and screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: performance-${{ matrix.build }}-${{ strategy.job-index }}
           path: Artifacts
